@@ -402,6 +402,8 @@ Go 标量函数（注册进每个后端连接，任意表达式位置可用）�
 
 **转义还原**：MySQL 协议客户端把参数值按 MySQL 规则转义后拼进 SQL 文本（`"` → `\"`、`'` → `\'`、`\` → `\\`、换行 → `\n`），网关在语句进入 SQLite 前对单引号字面量统一做 MySQL→SQLite 还原，文本值（如 JSON 配置）不再被转义序列污染，`WHERE` 等值比较可正常命中；`\%` / `\_`（LIKE 通配符字面量）保留原样。查询、写语句与异步任务执行路径全部覆盖。
 
+**字面量护盾（v1.3.16）**：方言改写只作用于代码片段，不碰字符串字面量内部——正文（评论 / JSON / 代码片段）里的 `Date.now()` / `now()` / `uuid()` / `if(` / `/* */` 等恰好命中改写触发词的文本不会被误改写（此前正文含 `Date.now()` 会让整条 INSERT 报错卡死归档写入、内嵌 `/* */` 注释被整段剥离、`if(` 被大写成 `IF(`）。实现：语句切分为「代码 / 字面量」片段，命中触发词的字面量以 hex 字面量 `CAST(X'…' AS TEXT)` 承载进入改写管线，字节级精确往返（中文 / emoji / 单双引号 / 反斜杠 / 换行原样），SQLite CAST 还原为 TEXT，存储类型与读回类型与普通字符串一致；语句整体无触发词时零开销快路径。反引号标识符与 DDL（COMMENT / DEFAULT 等模式元数据）不参与护盾。
+
 **JSON 查询**：`->` / `->>` 运算符自动改写为 SQLite JSON1 等价形式（`->` 保留 JSON 值形态、字符串加引号，支持链式 `a->'$.x'->>'$.y'`）；`JSON_LENGTH` / `JSON_CONTAINS` / `JSON_KEYS` / `JSON_SEARCH`（% / _ 通配）/ `JSON_MERGE_PATCH`（RFC 7386）为 Go 实现；`JSON_EXTRACT` / `JSON_SET` / `JSON_REPLACE` / `JSON_REMOVE` / `JSON_TYPE` / `json_each` 等 SQLite JSON1 原生直通；`json_extract` 表达式索引可用。
 
 **Geo 查询**：`ST_*` 函数族（WKT / WKB / GeoJSON 三种输入自动识别）：

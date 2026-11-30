@@ -130,6 +130,8 @@ func UnescapeLiterals(q string) string {
 
 // scanMySQLLiteral 从 q[i]（开引号）起按 MySQL 规则扫描 '...' 字面量：
 // \x 消费两字符、'' 为转义引号；返回（闭引号后位置, 解码后内容, 是否闭合）。
+// \ 后跟多字节字符（≥0x80）按 MySQL 语义丢反斜杠、整个字符原样保留
+//（v1.3.16：此前 string(byte) 把 UTF-8 首字节当 rune 转换，\中文 产生乱码）。
 func scanMySQLLiteral(q string, i int) (int, string, bool) {
 	var content strings.Builder
 	j, n := i+1, len(q)
@@ -137,7 +139,16 @@ func scanMySQLLiteral(q string, i int) (int, string, bool) {
 		switch q[j] {
 		case '\\':
 			if j+1 < n {
-				content.WriteString(mysqlUnescapeChar(q[j+1]))
+				nb := q[j+1]
+				if nb >= 0x80 {
+					l := utf8SeqLen(nb)
+					if j+l < n {
+						content.WriteString(q[j+1 : j+1+l])
+						j += l + 1
+						continue
+					}
+				}
+				content.WriteString(mysqlUnescapeChar(nb))
 				j += 2
 			} else {
 				content.WriteByte('\\')

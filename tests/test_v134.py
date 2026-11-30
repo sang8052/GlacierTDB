@@ -87,6 +87,11 @@ class RawResp:
             if n < 0:
                 return None
             return [self.read() for _ in range(n)]
+        if t == b"%":
+            # RESP3 map 帧（v1.3.16 HELLO 应答）：扁平展开为 key/value 交替列表，
+            # 保持 dict(zip(m[::2], m[1::2])) 的既有消费形态
+            n = int(rest)
+            return [self.read() for _ in range(n * 2)]
         raise ValueError("bad frame %r" % line)
 
     def cmd(self, *args):
@@ -130,7 +135,9 @@ def part_resp3_nil():
     raw = RawResp()
     m = raw.cmd("HELLO", "3", "AUTH", "default", PW)
     asMap = dict(zip(m[::2], m[1::2]))
-    check(asMap.get(b"proto") == b"2", "HELLO 3 应答 proto 仍为 2")
+    # v1.3.16：HELLO 3 应答改为 RESP3 map 帧（%）且回显 proto=3 整数帧
+    #（真实 Redis 形态；redis-py ≥ 8.2 校验握手元数据必须为 map 且 proto 一致）
+    check(asMap.get(b"proto") == 3, "HELLO 3 应答 RESP3 map 帧 + proto=3（%r）" % asMap)
     v = raw.cmd("GET", "no-such-key-v134")
     check(v is None, "HELLO 3 后 GET miss → null")
     # 直接看原始字节确认帧形态

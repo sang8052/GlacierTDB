@@ -620,6 +620,10 @@ class RawResp:
             if n < 0:
                 return None
             return [self.read() for _ in range(n)]
+        if t == b"%":
+            # RESP3 map 帧（v1.3.16 HELLO 应答）：扁平展开为 key/value 交替列表
+            n = int(rest)
+            return [self.read() for _ in range(n * 2)]
         raise ValueError("bad frame %r" % line)
 
     def cmd(self, *args):
@@ -652,12 +656,13 @@ def part_bugfix(cur):
     r2.delete("v133:bugfix:k2")
     r2.close()
 
-    # ① 裸协议：HELLO 应答 map 形态 + proto=2；HELLO 9 → NOPROTO
+    # ① 裸协议：HELLO 应答 map 形态（v1.3.16 起 RESP3 连接为 % 帧 + proto=3 整数）；
+    #    HELLO 9 → NOPROTO
     raw = RawResp()
     m = raw.cmd("HELLO", "3", "AUTH", "default", PW)
     asMap = dict(zip(m[::2], m[1::2])) if isinstance(m, list) else {}
-    check(asMap.get(b"proto") == b"2" and asMap.get(b"server") == b"redis",
-          "HELLO 3 应答 server map 且 proto=2（%r）" % asMap)
+    check(asMap.get(b"proto") == 3 and asMap.get(b"server") == b"redis",
+          "HELLO 3 应答 server map 且 proto=3（%r）" % asMap)
     check(raw.cmd("SET", "v133:hello:authed", "1") == "OK" and raw.cmd("GET", "v133:hello:authed") == b"1",
           "HELLO AUTH 后会话已认证可用")
     raw.cmd("DEL", "v133:hello:authed")

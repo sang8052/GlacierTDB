@@ -1212,22 +1212,50 @@ func likeMatch(pattern, s string) bool {
 	return re.MatchString(s)
 }
 
-// reBlockComment 匹配全部块注释；StripComments 剥除时保留 /*+ ... */ 优化器 hint
-// （如 /*+ PARALLEL(n) */）—— v1.0.8 前会把 hint 一并剥掉，
-// 导致并行查询 hint 从未生效（静默串行回退）。
+// reBlockComment 匹配全部块注释（IsEmptyStatement 空语句判定用）；
+// StripComments 剥除时保留 /*+ ... */ 优化器 hint（如 /*+ PARALLEL(n) */）——
+// v1.0.8 前会把 hint 一并剥掉，导致并行查询 hint 从未生效（静默串行回退）。
 var reBlockComment = regexp.MustCompile(`(?s)/\*.*?\*/`)
 
 // StripComments 去掉 /* */ 块注释、首尾空白与结尾分号。
+// v1.3.16 字面量感知：字符串字面量内部的 /* */ 是正文数据，不再剥离
+//（此前 23 万字节正文里的注释会被整段吞掉）；引号段按 MySQL 规则扫描
+//（\x 消费两字符、双写引号为转义），未闭合原样保留剩余（交由后端报错）。
 func StripComments(q string) string {
 	s := strings.TrimSpace(q)
 	s = strings.TrimSuffix(s, ";")
-	s = reBlockComment.ReplaceAllStringFunc(s, func(m string) string {
-		if strings.HasPrefix(m, "/*+") {
-			return m // 优化器 hint（/*+ PARALLEL(n) */ 等）保留
+	var sb strings.Builder
+	sb.Grow(len(s))
+	i, n := 0, len(s)
+	for i < n {
+		c := s[i]
+		if c == '\'' || c == '"' || c == '`' {
+			j := scanMySQLQuoted(s, i)
+			if j < 0 {
+				sb.WriteString(s[i:]) // 未闭合引号：剩余原样（SQLite 预备报错）
+				break
+			}
+			sb.WriteString(s[i:j])
+			i = j
+			continue
 		}
-		return ""
-	})
-	return strings.TrimSpace(s)
+		if c == '/' && i+1 < n && s[i+1] == '*' {
+			end := strings.Index(s[i+2:], "*/")
+			if end < 0 {
+				sb.WriteString(s[i:]) // 未闭合注释：原样保留（与原正则行为一致）
+				break
+			}
+			commentEnd := i + 2 + end + 2
+			if strings.HasPrefix(s[i:], "/*+") {
+				sb.WriteString(s[i:commentEnd]) // 优化器 hint（/*+ PARALLEL(n) */ 等）保留
+			}
+			i = commentEnd
+			continue
+		}
+		sb.WriteByte(c)
+		i++
+	}
+	return strings.TrimSpace(sb.String())
 }
 
 // reLineComment 行注释（MySQL/SQLite 行注释语义：-- 至行尾；# 至行尾）。

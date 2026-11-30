@@ -2,6 +2,51 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号语义化。
 
+## [1.3.16.beta] - 2026-11-30
+
+> 版本主题「**翻译层字面量护盾**」：修复三类实测复现的字面量破坏 bug——方言改写器
+> 以正则作用于整条 SQL 文本，字符串字面量内部的正文会误命中触发词被改写，客户端
+> 正文（评论 / JSON / 代码片段）遭静默破坏。命中触发词的字面量改以 hex 字面量
+>（CAST(X'…' AS TEXT)）承载，字节级精确往返。
+
+### 修复
+- **正文函数名误改写**：字面量内的 `Date.now()` / `now()` 命中 `reNow` 被替换为
+  `datetime('now')`、`uuid()` 命中 `reUUID` 展开为 randomblob 表达式——正文一段
+  `Date.now()` 即可让整条 INSERT 报错并卡死归档写入。现命中触发词的字面量整体
+  转成 `CAST(X'…' AS TEXT)`，改写器只见 hex 字符（0-9A-F）无法再命中；SQLite
+  CAST 还原为 TEXT，落库存储类型、读回客户端类型（仍为文本非 bytes）、长度与
+  比较/排序行为与普通字符串字面量一致。
+- **正文块注释被剥离**：`StripComments` 此前以正则剥除全部 `/* */`（含字面量
+  内部），23 万字节正文内嵌注释被静默吞掉（丢约 1.1 万字节）；现改为字面量感知
+  扫描（MySQL 转义规则：`\x` 消费两字符、双写引号），引号段内注释原样保留，
+  语句级注释与 `/*+ … */` 优化器 hint 行为不变。
+- **正文 `if(` 被大写**：`rewriteCall(reCallIF)` 定位器不跳过字面量，正文
+  `if(a){…}` 被重组为大写 `IF(`、三参形态误改写为 CASE WHEN；同上 hex 承载修复。
+- **`\` 后跟多字节字符解码乱码（同族顺带修复）**：`mysqlUnescapeChar` 按单字节
+  解码，`\中文` 会把 UTF-8 首字节当 rune 转换产生乱码（`string(byte(0xE4))` →
+  `ä`）；现按 MySQL 语义丢反斜杠、整个字符原样保留（`UnescapeLiterals` 与字面量
+  护盾共用该修复）。
+- **RESP3 HELLO 应答形态（新版 redis-py 兼容）**：2026-11 起的 redis-py
+  `on_connect_check_health` 要求握手元数据必须是 map 帧且 `proto` 与客户端请求
+  一致——旧应答（扁平数组 + proto 恒 2）导致 `AttributeError: 'list' object has
+  no attribute 'get'` 连接即断。现 HELLO 3 连接回 RESP3 map 帧（%）且回显
+  proto=3，RESP2 连接维持扁平数组 + proto=2（`RespWriter` 新增 `Map` 方法）。
+
+### 实现
+- 新增 `internal/meta/hexshield.go`：语句切分为「代码 / 字面量」两类片段，仅值
+  字面量（`'…'` / `"…"`）参与命中判定（触发词并集 `reDialectTrigger` 对解码后
+  内容匹配），反引号标识符整段跳过（含撇号的标识符不得开启字面量扫描）；字符集
+  引导符（`N'…'` / `_utf8mb4'…'`）随字面量一并消费（与 `rewriteStringPrefixes`
+  剥离语义一致）；DDL 语句整体跳过（其字面量是 COMMENT/DEFAULT 模式元数据，
+  由 `RewriteDDLTypes` 剥离正则消费）；语句无触发词时快路径原样返回零开销。
+- 护盾接线于 handler 主链路：探活/管理面/异步提交等消费字面量的拦截之后、
+  ts 谓词改写 / rollup 路由 / 方言改写之前——真 ts 日期谓词字面量（裸日期内容
+  不含触发词）不受护盾影响，时序查询整数化改写照常生效。
+- 测试：`internal/meta/hexshield_test.go`（护盾 20 用例 + 幂等性 + 字节级往返 +
+  StripComments 16 用例）；黑盒 `tests/test_v1316.py`（三类 bug 回归 + 23 万字节
+  大正文按字节比对 + 时序归档 30 条连续写入不卡死 + 真 ts 谓词/NOW()/IF() 语义
+  不回归），注册 `tests/run_all.sh`。
+
 ## [1.3.15.beta] - 2026-11-03
 
 > 版本主题「**安全加固 + 四线性能重构**」：全仓安全审计修复（SSRF / 越权 / TOCTOU

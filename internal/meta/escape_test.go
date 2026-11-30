@@ -85,6 +85,12 @@ func TestUnescapeLiterals(t *testing.T) {
 			`SELECT 'a\qb'`,
 			`SELECT 'aqb'`,
 		},
+		// \ 后跟多字节字符：丢反斜杠保留整个字符（v1.3.16 修复，此前 string(byte) 乱码）
+		{
+			"backslash before multibyte keeps char",
+			`SELECT '中文\中文'`,
+			`SELECT '中文中文'`,
+		},
 		// 未闭合字面量：整段原样
 		{
 			"unterminated literal untouched",

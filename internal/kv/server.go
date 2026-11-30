@@ -375,7 +375,11 @@ func (s *session) dispatch(cmd string, rest []string) bool {
 		}
 		// RESP3 协商（v1.3.4，反馈①-补）：HELLO 3 的客户端解析器为 RESP3——
 		// 空值帧改发 `_`（RESP3 null），防 `$-1`/`*-1` 被按「读 -1 字节」挂死；
-		// 协议本身仍 RESP2（HELLO 应答 proto 恒 2，非空值帧两种解析器兼容）。
+		// 协议本身仍 RESP2（非空值帧两种解析器兼容）。
+		// v1.3.16：HELLO 应答按协商协议分形态——RESP3 连接回 map 帧（%）且回显
+		// proto=3，RESP2 连接维持扁平数组 + proto=2。新版 redis-py（2026-11 起）
+		// on_connect_check_health 要求 handshake_metadata 必须为 map 且 proto 与
+		// 客户端请求一致，旧「数组 + proto=2」形态直接 AttributeError 断连。
 		w.Resp3 = protover == "3"
 		if hasAuth {
 			// HELLO 内嵌认证：default 走单密码路径，其余按账号
@@ -396,16 +400,31 @@ func (s *session) dispatch(cmd string, rest []string) bool {
 			hver = "0.0.0" // hide_version：保持合法版本号格式（v1.3.13 §6.4）
 		}
 		reply(func() {
-			w.BulkArray([][]byte{
-				[]byte("server"), []byte("redis"),
-				[]byte("version"), []byte(hver),
-				[]byte("glaciertdb_instance_id"), []byte(instance.UUID()),
-				[]byte("proto"), []byte("2"),
-				[]byte("id"), []byte(fmt.Sprintf("%d", id)),
-				[]byte("mode"), []byte("standalone"),
-				[]byte("role"), []byte("master"),
-				[]byte("modules"), {},
-			})
+			if w.Resp3 {
+				// RESP3 map 帧：proto/id 走整数帧（真实 Redis 形态；redis-py
+				// ≥ 8.2 校验 proto 整型值必须等于客户端请求的协议版本）
+				w.Map([]any{
+					[]byte("server"), []byte("redis"),
+					[]byte("version"), []byte(hver),
+					[]byte("glaciertdb_instance_id"), []byte(instance.UUID()),
+					[]byte("proto"), int64(3),
+					[]byte("id"), int64(id),
+					[]byte("mode"), []byte("standalone"),
+					[]byte("role"), []byte("master"),
+					[]byte("modules"), []byte("{}"),
+				})
+			} else {
+				w.BulkArray([][]byte{
+					[]byte("server"), []byte("redis"),
+					[]byte("version"), []byte(hver),
+					[]byte("glaciertdb_instance_id"), []byte(instance.UUID()),
+					[]byte("proto"), []byte("2"),
+					[]byte("id"), []byte(fmt.Sprintf("%d", id)),
+					[]byte("mode"), []byte("standalone"),
+					[]byte("role"), []byte("master"),
+					[]byte("modules"), {},
+				})
+			}
 		})
 
 	case "SCAN":

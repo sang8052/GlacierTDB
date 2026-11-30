@@ -515,6 +515,11 @@ func (h *Handler) handleQueryInner(query string) (*mysql.Result, error) {
 	// 2c-4) 时序冷区自动解冻（读写触及冻结区间先解冻，v1.3.3）
 	//        v1.3.11：先做 ts 谓词单位换算（声明表 s/ms/us 自动归一到存储精度），
 	//        再进入解冻 / rollup 判定，两套机制读到的都是存储精度数值。
+	// v1.3.16 字面量护盾：命中方言改写触发词的字符串字面量转 hex 承载
+	//（详见 meta.HexShieldLiterals）——须在探活/管理面/异步提交等消费字面量的
+	// 拦截之后、ts 谓词改写 / rollup 路由 / 方言改写之前，否则正文里的
+	// now()/uuid()/if(//* */ 会被改写器误伤（INSERT 报错卡死归档、注释整段丢失）。
+	s = meta.HexShieldLiterals(s)
 	s = h.rewriteTsPredicates(s)
 	h.maybeThawCold(s)
 

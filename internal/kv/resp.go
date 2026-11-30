@@ -207,6 +207,31 @@ func (w *RespWriter) BulkArray(items [][]byte) {
 	}
 }
 
+// Map RESP3 map 帧（%n + n 对键值；pairs 为交替 key/value 的扁平切片）。
+// 值类型：[]byte/string → bulk 帧；int/int64 → 整数帧（HELLO 的 proto/id 为整数，
+// 真实 Redis 形态——redis-py ≥ 8.2 校验 handshake_metadata["proto"] 必须等于
+// 其请求的协议版本整型值，bulk "3" 会被判 Invalid RESP version）。
+// 仅 RESP3 连接使用；RESP2 连接仍以 BulkArray 扁平形态应答。
+func (w *RespWriter) Map(pairs []any) {
+	w.buf = append(w.buf, '%')
+	w.buf = strconv.AppendInt(w.buf, int64(len(pairs)/2), 10)
+	w.buf = append(w.buf, '\r', '\n')
+	for _, it := range pairs {
+		switch v := it.(type) {
+		case []byte:
+			w.Bulk(v)
+		case string:
+			w.BulkStr(v)
+		case int:
+			w.Int(int64(v))
+		case int64:
+			w.Int(v)
+		default:
+			w.Bulk([]byte{})
+		}
+	}
+}
+
 // NullArray 空数组（*-1，BLPOP/BRPOP 超时应答；Resp3 连接 → `_` 统一 null）。
 func (w *RespWriter) NullArray() {
 	if w.Resp3 {
